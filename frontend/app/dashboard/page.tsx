@@ -62,7 +62,7 @@ export default function DashboardPage() {
         )}
       </div>
 
-      {error && <ErrorState message={error} onRetry={load} />}
+      {error && <ErrorState message={error} onRetry={() => load()} />}
 
       {loading && !data && (
         <div className="space-y-6">

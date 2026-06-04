@@ -70,7 +70,7 @@ export default function RiskPage() {
         )}
       </div>
 
-      {error && <ErrorState message={error} onRetry={load} />}
+      {error && <ErrorState message={error} onRetry={() => load()} />}
 
       {loading && !risk && (
         <div className="space-y-6">
