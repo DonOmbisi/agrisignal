@@ -15,6 +15,7 @@ frontend/.env.local
 .env
 .env.*
 !.env.example
+!frontend/.env.local.example
 
 # Next.js
 frontend/.next/

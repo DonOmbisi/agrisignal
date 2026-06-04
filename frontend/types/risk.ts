@@ -1,0 +1,53 @@
+import type { DashboardWeather } from "./weather";
+
+export interface RiskCurrent {
+  supply_risk: number;
+  logistics_risk: number;
+  price_signal: number;
+  price_signal_label: string;
+  confidence: number;
+  drought_zscore: number;
+  temp_zscore: number;
+  wind_zscore: number;
+}
+
+export interface RiskTrendDay {
+  date: string;
+  supply_risk: number;
+  logistics_risk: number;
+  price_signal_proxy: number;
+  drought_zscore?: number;
+  temp_zscore?: number;
+  wind_zscore?: number;
+}
+
+export interface RiskResponse {
+  county: string;
+  crop: string;
+  computed_at: string;
+  current: RiskCurrent;
+  trend: RiskTrendDay[];
+  analyst_note: string;
+}
+
+export interface RiskHistoryDay {
+  date: string;
+  supply_risk: number;
+  logistics_risk: number;
+  price_signal: number;
+}
+
+
+export interface CropRiskSummary {
+  crop: string;
+  supply_risk: number;
+  logistics_risk: number;
+  price_signal: number;
+  price_signal_label: string;
+  confidence: number;
+}
+
+export interface DashboardResponse {
+  weather: DashboardWeather;
+  crop_risks: CropRiskSummary[];
+}
