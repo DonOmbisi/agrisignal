@@ -1,0 +1,12 @@
+fastapi
+uvicorn
+httpx
+pandas
+numpy
+statsmodels
+scikit-learn
+supabase
+python-dotenv
+python-multipart
+apscheduler
+redis
