@@ -8,9 +8,6 @@
 ![Vercel](https://img.shields.io/badge/Deploy-Vercel-black)
 ![Railway](https://img.shields.io/badge/Deploy-Railway-0B0D0E)
 
-**Live Demo:** _[Add Vercel URL]_  
-**Backend API:** _[Add Railway URL]_
-
 ---
 
 ## Architecture
@@ -152,12 +149,6 @@ For the full Railway + Vercel checklist, see [DEPLOYMENT.md](DEPLOYMENT.md).
 2. Run `backend/schema.sql`
 3. Run `python -m scripts.seed_prices` with service key configured
 4. Add `SUPABASE_URL` and `SUPABASE_KEY` to Railway
-
----
-
-## Screenshots
-
-_Add dashboard, risk intelligence, and farm analysis screenshots after deployment._
 
 ---
 
