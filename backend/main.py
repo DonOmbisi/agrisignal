@@ -10,9 +10,10 @@ from fastapi.responses import JSONResponse
 
 from config.counties import COUNTIES, COUNTY_CROPS
 from config.crops import CROPS
+from services.region_service import get_regions, get_region_by_name
 from config.settings import get_settings
 from jobs.scheduler import start_scheduler, stop_scheduler
-from services.open_meteo import fetch_open_meteo_baseline
+from services.open_meteo import fetch_open_meteo_baseline, fetch_open_meteo_current
 from services.cache import get_cache, set_cache
 from services.rate_limiter import RateLimiter, build_rate_limit_rules
 from services.risk_model import get_risk_history, run_risk_model
@@ -114,10 +115,28 @@ async def health():
 
 @app.get("/api/counties")
 async def list_counties():
+    """Backward-compatible endpoint that now uses regions table."""
+    # Try to fetch from database first
+    regions = get_regions(country_code="KE")
+    
+    if regions:
+        return [
+            {"name": r["name"], "lat": r["lat"], "lon": r["lon"]}
+            for r in regions
+        ]
+    
+    # Fallback to hardcoded config if database not available
     return [
         {"name": name, "lat": coords["lat"], "lon": coords["lon"]}
         for name, coords in COUNTIES.items()
     ]
+
+
+@app.get("/api/regions")
+async def list_regions(country_code: str | None = None):
+    """New endpoint for multi-country region support."""
+    regions = get_regions(country_code=country_code)
+    return regions
 
 
 @app.get("/api/crops")
@@ -127,13 +146,32 @@ async def list_crops():
 
 @app.get("/api/weather/current")
 async def weather_current(county: str = Query(...)):
-    if county not in COUNTIES:
+    # Try to get region from database first
+    region = get_region_by_name(county, country_code="KE")
+    if region:
+        coords = {"lat": region["lat"], "lon": region["lon"]}
+    elif county not in COUNTIES:
         raise HTTPException(404, f"Unknown county: {county}")
-    coords = COUNTIES[county]
+    else:
+        coords = COUNTIES[county]
     try:
-        bundle = await get_weather_bundle(coords["lat"], coords["lon"], days=1)
+        bundle, open_meteo_current = await asyncio.gather(
+            get_weather_bundle(coords["lat"], coords["lon"], days=1),
+            fetch_open_meteo_current(coords["lat"], coords["lon"]),
+        )
         raw = bundle.get("raw", {})
         current = parse_current_from_raw(raw)
+        
+        # Merge Open-Meteo data for fields not available in WeatherAI
+        if open_meteo_current:
+            if current.get("humidity") is None:
+                current["humidity"] = open_meteo_current.get("humidity")
+            if current.get("uv_index") is None:
+                current["uv_index"] = open_meteo_current.get("uv_index")
+            # Use Open-Meteo wind if WeatherAI wind is 0 (fallback)
+            if current.get("wind") == 0 and open_meteo_current.get("wind"):
+                current["wind"] = open_meteo_current.get("wind")
+        
         return {
             "county": county,
             "lat": coords["lat"],
@@ -148,9 +186,14 @@ async def weather_current(county: str = Query(...)):
 
 @app.get("/api/weather/forecast")
 async def weather_forecast(county: str = Query(...), days: int = Query(7, ge=1, le=7)):
-    if county not in COUNTIES:
+    # Try to get region from database first
+    region = get_region_by_name(county, country_code="KE")
+    if region:
+        coords = {"lat": region["lat"], "lon": region["lon"]}
+    elif county not in COUNTIES:
         raise HTTPException(404, f"Unknown county: {county}")
-    coords = COUNTIES[county]
+    else:
+        coords = COUNTIES[county]
     try:
         forecast = await get_forecast(coords["lat"], coords["lon"], days=days)
         return forecast
@@ -161,8 +204,15 @@ async def weather_forecast(county: str = Query(...), days: int = Query(7, ge=1, 
 
 @app.get("/api/risk")
 async def risk(county: str = Query(...), crop: str = Query(...)):
-    if county not in COUNTIES:
+    # Try to get region from database first
+    region = get_region_by_name(county, country_code="KE")
+    if region:
+        coords = {"lat": region["lat"], "lon": region["lon"]}
+    elif county not in COUNTIES:
         raise HTTPException(404, f"Unknown county: {county}")
+    else:
+        coords = COUNTIES[county]
+    
     if crop not in CROPS:
         raise HTTPException(404, f"Unknown crop: {crop}")
 
@@ -170,16 +220,60 @@ async def risk(county: str = Query(...), crop: str = Query(...)):
     cached = get_cache(cache_key)
     if cached is not None:
         return cached
-
-    coords = COUNTIES[county]
     try:
-        bundle, baseline = await asyncio.gather(
+        bundle, baseline, open_meteo_current = await asyncio.gather(
             get_weather_bundle(coords["lat"], coords["lon"], days=7),
             fetch_open_meteo_baseline(coords["lat"], coords["lon"]),
+            fetch_open_meteo_current(coords["lat"], coords["lon"]),
         )
+        
+        # Merge Open-Meteo daily data into forecast array
+        if open_meteo_current and open_meteo_current.get("daily"):
+            om_daily = open_meteo_current["daily"]
+            om_dates = om_daily.get("time", [])
+            om_wind = om_daily.get("wind_speed_10m_max", [])
+            om_weather_codes = om_daily.get("weather_code", [])
+            
+            # Create date lookup for Open-Meteo data
+            om_date_map = {}
+            for i, om_date in enumerate(om_dates):
+                om_date_map[om_date[:10]] = {
+                    "wind": om_wind[i] if i < len(om_wind) else None,
+                    "weather_code": om_weather_codes[i] if i < len(om_weather_codes) else None,
+                }
+            
+            # Merge into forecast array
+            forecast = bundle.get("forecast", [])
+            for day in forecast:
+                day_date = day.get("date", "")[:10] if day.get("date") else ""
+                if day_date in om_date_map:
+                    om_data = om_date_map[day_date]
+                    # Update wind if WeatherAI wind is 0
+                    if day.get("wind_kmh", 0) == 0 and om_data.get("wind"):
+                        day["wind_kmh"] = om_data["wind"]
+                    # Update condition using WMO code
+                    if om_data.get("weather_code") is not None:
+                        from services.weather_service import _condition_label
+                        day["condition"] = _condition_label(om_data["weather_code"])
+        
+        # Build merged AI summary using current wind from Open-Meteo
+        raw = bundle.get("raw", {})
+        current = parse_current_from_raw(raw)
+        if open_meteo_current:
+            if current.get("wind") == 0 and open_meteo_current.get("wind"):
+                current["wind"] = open_meteo_current.get("wind")
+        
+        ai_summary = f"Current {current.get('temp', '-')} C. "
+        if forecast:
+            today = forecast[0]
+            ai_summary += f"Today: {today.get('temp_min', '-')}-{today.get('temp_max', '-')} C, "
+            ai_summary += f"{today.get('rainfall_mm', 0)}mm rain expected, "
+            ai_summary += f"max wind {current.get('wind', 0)} km/h."
+        
         result = await run_risk_model(
             county, crop, coords["lat"], coords["lon"],
             weather_bundle=bundle, baseline=baseline,
+            ai_summary=ai_summary,
         )
         return set_cache(cache_key, result, ttl_seconds=300)
     except Exception as e:
@@ -193,8 +287,11 @@ async def risk_history(
     crop: str = Query(...),
     days: int = Query(30, ge=1, le=90),
 ):
-    if county not in COUNTIES:
+    # Try to get region from database first
+    region = get_region_by_name(county, country_code="KE")
+    if not region and county not in COUNTIES:
         raise HTTPException(404, f"Unknown county: {county}")
+    
     if crop not in CROPS:
         raise HTTPException(404, f"Unknown crop: {crop}")
 
@@ -209,29 +306,82 @@ async def risk_history(
 
 @app.get("/api/dashboard")
 async def dashboard(county: str = Query("Nairobi")):
-    if county not in COUNTIES:
+    # Try to get region from database first
+    region = get_region_by_name(county, country_code="KE")
+    if region:
+        coords = {"lat": region["lat"], "lon": region["lon"]}
+    elif county not in COUNTIES:
         raise HTTPException(404, f"Unknown county: {county}")
+    else:
+        coords = COUNTIES[county]
 
     cache_key = ("dashboard", county, date.today().isoformat())
     cached = get_cache(cache_key)
     if cached is not None:
         return cached
-
-    coords = COUNTIES[county]
     try:
-        weather_bundle, baseline = await asyncio.gather(
+        weather_bundle, baseline, open_meteo_current = await asyncio.gather(
             get_weather_bundle(coords["lat"], coords["lon"], days=7),
             fetch_open_meteo_baseline(coords["lat"], coords["lon"]),
+            fetch_open_meteo_current(coords["lat"], coords["lon"]),
         )
         raw = weather_bundle.get("raw", {})
         current = parse_current_from_raw(raw)
+        
+        # Merge Open-Meteo data for fields not available in WeatherAI
+        if open_meteo_current:
+            if current.get("humidity") is None:
+                current["humidity"] = open_meteo_current.get("humidity")
+            if current.get("uv_index") is None:
+                current["uv_index"] = open_meteo_current.get("uv_index")
+            # Use Open-Meteo wind if WeatherAI wind is 0 (fallback)
+            if current.get("wind") == 0 and open_meteo_current.get("wind"):
+                current["wind"] = open_meteo_current.get("wind")
+        
         forecast = weather_bundle["forecast"] or _extract_daily_forecast(raw, 7)
+        
+        # Merge Open-Meteo daily data into forecast array
+        if open_meteo_current and open_meteo_current.get("daily"):
+            om_daily = open_meteo_current["daily"]
+            om_dates = om_daily.get("time", [])
+            om_wind = om_daily.get("wind_speed_10m_max", [])
+            om_weather_codes = om_daily.get("weather_code", [])
+            
+            # Create date lookup for Open-Meteo data
+            om_date_map = {}
+            for i, om_date in enumerate(om_dates):
+                om_date_map[om_date[:10]] = {
+                    "wind": om_wind[i] if i < len(om_wind) else None,
+                    "weather_code": om_weather_codes[i] if i < len(om_weather_codes) else None,
+                }
+            
+            # Merge into forecast array
+            for day in forecast:
+                day_date = day.get("date", "")[:10] if day.get("date") else ""
+                if day_date in om_date_map:
+                    om_data = om_date_map[day_date]
+                    # Update wind if WeatherAI wind is 0
+                    if day.get("wind_kmh", 0) == 0 and om_data.get("wind"):
+                        day["wind_kmh"] = om_data["wind"]
+                    # Update condition using WMO code
+                    if om_data.get("weather_code") is not None:
+                        from services.weather_service import _condition_label
+                        day["condition"] = _condition_label(om_data["weather_code"])
+        
+        # Build AI summary using merged current values
+        ai_summary = f"Current {current.get('temp', '-')} C. "
+        if forecast:
+            today = forecast[0]
+            ai_summary += f"Today: {today.get('temp_min', '-')}-{today.get('temp_max', '-')} C, "
+            ai_summary += f"{today.get('rainfall_mm', 0)}mm rain expected, "
+            ai_summary += f"max wind {current.get('wind', 0)} km/h."
+        
         weather = {
             "county": county,
             "lat": coords["lat"],
             "lon": coords["lon"],
             **current,
-            "ai_summary": weather_bundle.get("ai_summary", ""),
+            "ai_summary": ai_summary,
             "forecast": forecast,
         }
 
@@ -256,6 +406,7 @@ async def dashboard(county: str = Query("Nairobi")):
                         "price_signal": result["current"]["price_signal"],
                         "price_signal_label": result["current"]["price_signal_label"],
                         "confidence": result["current"]["confidence"],
+                        "price_data_source": result.get("price_data_source", "synthetic_demo"),
                     }
                 )
             except Exception as e:

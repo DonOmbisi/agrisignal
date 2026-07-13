@@ -1,5 +1,14 @@
 import type { DashboardWeather } from "./weather";
 
+export interface ValidationMetrics {
+  directional_hit_rate?: number;
+  out_of_sample_r2?: number;
+  mae?: number;
+  n_folds?: number;
+  is_reliable?: boolean;
+  used_pooled_model?: boolean;
+}
+
 export interface RiskCurrent {
   supply_risk: number;
   logistics_risk: number;
@@ -9,6 +18,7 @@ export interface RiskCurrent {
   drought_zscore: number;
   temp_zscore: number;
   wind_zscore: number;
+  validation_metrics?: ValidationMetrics;
 }
 
 export interface RiskTrendDay {
@@ -28,6 +38,7 @@ export interface RiskResponse {
   current: RiskCurrent;
   trend: RiskTrendDay[];
   analyst_note: string;
+  price_data_source?: string;
 }
 
 export interface RiskHistoryDay {

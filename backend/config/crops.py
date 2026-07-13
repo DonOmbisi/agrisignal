@@ -59,4 +59,14 @@ CROPS = {
         "weights": {"drought": 0.35, "temp": 0.30, "wind": 0.20, "flood": 0.15},
         "price_commodity": "macadamia",
     },
+    "Maize": {
+        "temp_min": 15,
+        "temp_max": 30,
+        "optimal_rainfall_mm_day": 4,
+        "drought_threshold_mm": 2,
+        "flood_threshold_mm": 25,
+        "wind_stress_kmh": 40,
+        "weights": {"drought": 0.40, "temp": 0.30, "wind": 0.15, "flood": 0.15},
+        "price_commodity": "maize",
+    },
 }

@@ -15,19 +15,48 @@ def _auth_headers() -> dict[str, str]:
 
 
 def _condition_label(code: Any) -> str:
+    """Convert WMO weather code to human-readable label."""
     if code is None:
         return "Unknown"
+    
+    # WMO Weather Interpretation Codes (WMO code 0, 1, 2, 3, 45, 48, 51-67, 71-77, 80-82, 85-86, 95-99)
     labels = {
-        "0": "Clear",
-        "1": "Mainly clear",
-        "2": "Partly cloudy",
-        "3": "Overcast",
-        "51": "Light drizzle",
-        "61": "Rain",
-        "95": "Thunderstorm",
+        0: "Clear sky",
+        1: "Mainly clear",
+        2: "Partly cloudy",
+        3: "Overcast",
+        45: "Fog",
+        48: "Depositing rime fog",
+        51: "Light drizzle",
+        53: "Moderate drizzle",
+        55: "Dense drizzle",
+        56: "Light freezing drizzle",
+        57: "Dense freezing drizzle",
+        61: "Slight rain",
+        63: "Moderate rain",
+        65: "Heavy rain",
+        66: "Light freezing rain",
+        67: "Heavy freezing rain",
+        71: "Slight snow fall",
+        73: "Moderate snow fall",
+        75: "Heavy snow fall",
+        77: "Snow grains",
+        80: "Slight rain showers",
+        81: "Moderate rain showers",
+        82: "Violent rain showers",
+        85: "Slight snow showers",
+        86: "Heavy snow showers",
+        95: "Thunderstorm",
+        96: "Thunderstorm with slight hail",
+        99: "Thunderstorm with heavy hail",
     }
-    s = str(code)
-    return labels.get(s, f"Code {s}")
+    
+    # Handle both int and string codes
+    try:
+        code_int = int(code)
+        return labels.get(code_int, f"Code {code}")
+    except (ValueError, TypeError):
+        return f"Code {code}"
 
 
 def _extract_daily_forecast(data: dict[str, Any], days: int = 7) -> list[dict[str, Any]]:
@@ -208,15 +237,15 @@ def parse_current_from_raw(data: dict[str, Any]) -> dict[str, Any]:
 
     return {
         "temp": float(current.get("temperature") or current.get("temp") or 0),
-        "humidity": float(current.get("humidity") or h0.get("humidity") or 0),
-        "wind": float(current.get("wind_speed") or current.get("wind") or 0),
-        "condition": _condition_label(current.get("condition_code"))
-        if current.get("condition_code") is not None
+        "humidity": None,  # Not available in WeatherAI, will be sourced from Open-Meteo
+        "wind": float(current.get("windspeed") or current.get("wind_speed") or current.get("wind") or 0),
+        "condition": _condition_label(current.get("weathercode"))
+        if current.get("weathercode") is not None
         else str(current.get("condition") or "Unknown"),
         "rainfall_today": float(
-            d0.get("precipitation_sum") or current.get("precipitation") or 0
+            d0.get("precipitation") or current.get("precipitation") or 0
         ),
-        "uv_index": float(current.get("uv_index") or h0.get("uv_index") or 0),
+        "uv_index": None,  # Not available in WeatherAI, will be sourced from Open-Meteo
     }
 
 

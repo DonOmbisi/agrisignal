@@ -9,6 +9,7 @@ from services.cache import get_cache, set_cache
 from services.open_meteo import fetch_open_meteo_baseline
 from services.supabase_client import get_supabase
 from services.weather_service import get_weather_bundle
+from services.region_service import get_crop_sensitivity, get_region_by_name
 
 logger = logging.getLogger(__name__)
 
@@ -66,14 +67,40 @@ def compute_factor_scores(
     }
 
 
-def compute_sri(factors: dict[str, float], crop_config: dict[str, Any]) -> float:
-    weights = crop_config["weights"]
+def compute_sri(factors: dict[str, float], weights: dict[str, float]) -> float:
+    """Compute SRI using provided weights (from climate zone or fallback)."""
     return (
         weights["drought"] * factors["drought_score"]
         + weights["temp"] * factors["temp_score"]
         + weights["wind"] * factors["wind_score"]
         + weights["flood"] * factors["flood_score"]
     )
+
+
+def get_crop_weights(crop: str, county: str) -> dict[str, float]:
+    """
+    Get crop sensitivity weights, preferring climate zone-specific weights.
+    
+    Args:
+        crop: Crop name
+        county: County/region name
+    
+    Returns:
+        Dictionary with drought, temp, wind, flood weights
+    """
+    # Try to get climate zone-specific weights from database
+    region = get_region_by_name(county, country_code="KE")
+    if region and region.get("climate_zone"):
+        climate_weights = get_crop_sensitivity(crop, region["climate_zone"])
+        if climate_weights:
+            return climate_weights
+    
+    # Fallback to hardcoded config
+    if crop in CROPS:
+        return CROPS[crop]["weights"]
+    
+    # Default weights if crop not found
+    return {"drought": 0.25, "temp": 0.40, "wind": 0.15, "flood": 0.20}
 
 
 def compute_lri_for_day(hourly_slice: list[dict[str, Any]]) -> float:
@@ -130,10 +157,87 @@ def get_regression_coefficients(crop: str) -> dict[str, float] | None:
     return None
 
 
+def get_validation_metrics(county: str, crop: str) -> dict[str, Any] | None:
+    """Fetch walk-forward validation metrics for a county-crop pair."""
+    cache_key = ("validation_metrics", county, crop)
+    cached = get_cache(cache_key)
+    if cached is not None:
+        return cached
+
+    client = get_supabase()
+    if not client:
+        return None
+    
+    result = (
+        client.table("regression_validation_metrics")
+        .select("*")
+        .eq("county", county)
+        .eq("crop", crop)
+        .order("fitted_at", desc=True)
+        .limit(1)
+        .execute()
+    )
+    
+    if result.data:
+        row = result.data[0]
+        metrics = {
+            "directional_hit_rate": row["directional_hit_rate"],
+            "out_of_sample_r2": row["out_of_sample_r2"],
+            "mae": row["mae"],
+            "n_folds": row["n_folds"],
+            "is_reliable": row["is_reliable"],
+            "used_pooled_model": row["used_pooled_model"],
+        }
+        return set_cache(cache_key, metrics, ttl_seconds=3600)
+    return None
+
+
+def get_price_data_source(commodity: str) -> str:
+    """
+    Fetch the most recent price data source for a commodity.
+    
+    Returns:
+        Source label: 'world_bank_pink_sheet', 'kenyan_domestic', or 'synthetic_demo'
+    """
+    client = get_supabase()
+    if not client:
+        return "synthetic_demo"
+    
+    try:
+        result = (
+            client.table("commodity_prices")
+            .select("source")
+            .eq("commodity", commodity)
+            .order("price_date", desc=True)
+            .limit(1)
+            .execute()
+        )
+        
+        if result.data and result.data[0]:
+            return result.data[0].get("source", "synthetic_demo")
+    except Exception:
+        pass
+    
+    return "synthetic_demo"
+
+
 def compute_price_signal(
-    sri_today: float, sri_yesterday: float, crop: str
-) -> tuple[float, float]:
+    sri_today: float, sri_yesterday: float, crop: str, county: str = ""
+) -> tuple[float, float, dict[str, Any], str]:
+    """
+    Compute price signal with validation metrics.
+    
+    Returns:
+        (signal, confidence, validation_metrics_dict, price_data_source)
+        confidence is directional_hit_rate if available, else fallback
+        price_data_source indicates the origin of price data used
+    """
     coeffs = get_regression_coefficients(crop)
+    validation_metrics = get_validation_metrics(county, crop) if county else None
+    
+    # Fetch price data source
+    price_data_source = get_price_data_source(crop.lower())
+    
     if coeffs:
         signal = (
             coeffs["beta_0"]
@@ -141,9 +245,22 @@ def compute_price_signal(
             + coeffs["beta_sri_lag1"] * sri_yesterday
         )
         signal = max(-1.0, min(1.0, signal))
-        return signal, coeffs["r_squared"]
+        
+        # Override is_reliable for synthetic_demo data
+        if validation_metrics and price_data_source == "synthetic_demo":
+            validation_metrics["is_reliable"] = False
+            validation_metrics["synthetic_data_override"] = True
+        
+        # Use validation metrics if available and reliable
+        if validation_metrics and validation_metrics["is_reliable"]:
+            confidence = validation_metrics["directional_hit_rate"] or 0.40
+        else:
+            confidence = coeffs["r_squared"]
+        
+        return signal, confidence, validation_metrics or {}, price_data_source
+    
     proxy = (sri_today - 50.0) / 50.0
-    return max(-1.0, min(1.0, proxy)), 0.40
+    return max(-1.0, min(1.0, proxy)), 0.40, {}, price_data_source
 
 
 def get_previous_supply_risk(
@@ -197,6 +314,8 @@ async def run_risk_model(
         raise ValueError(f"Unknown crop: {crop}")
 
     crop_config = CROPS[crop]
+    weights = get_crop_weights(crop, county)
+    
     if baseline is None:
         baseline = await fetch_open_meteo_baseline(lat, lon)
 
@@ -221,7 +340,7 @@ async def run_risk_model(
 
     for i, day in enumerate(forecast):
         factors = compute_factor_scores(day, baseline, crop_config)
-        sri = compute_sri(factors, crop_config)
+        sri = compute_sri(factors, weights)
         lri = compute_lri_for_day(hourly_groups[i] if i < len(hourly_groups) else [])
         sri_series.append(sri)
         lri_series.append(lri)
@@ -244,10 +363,12 @@ async def run_risk_model(
     lri_today = lri_series[0] if lri_series else 0.0
     if use_regression:
         sri_yesterday = get_previous_supply_risk(county, crop, today_score_date) or sri_today
-        price_signal, confidence = compute_price_signal(sri_today, sri_yesterday, crop)
+        price_signal, confidence, validation_metrics, price_data_source = compute_price_signal(sri_today, sri_yesterday, crop, county)
     else:
         price_signal = max(-1.0, min(1.0, (sri_today - 50.0) / 50.0))
         confidence = 0.40
+        validation_metrics = {}
+        price_data_source = get_price_data_source(crop.lower())
 
     today_factors = compute_factor_scores(forecast[0], baseline, crop_config) if forecast else {}
 
@@ -274,9 +395,11 @@ async def run_risk_model(
             "drought_zscore": round(today_factors.get("drought_z", 0), 2),
             "temp_zscore": round(today_factors.get("temp_z", 0), 2),
             "wind_zscore": round(today_factors.get("wind_z", 0), 2),
+            "validation_metrics": validation_metrics,
         },
         "trend": trend,
         "analyst_note": analyst_note,
+        "price_data_source": price_data_source,
     }
 
 

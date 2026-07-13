@@ -31,7 +31,146 @@ The frontend **never** calls WeatherAI directly. All weather and tree analysis r
 
 ## Risk Model Summary
 
-AgriSignal computes a multi-factor Supply Risk Index (SRI) by normalizing drought, temperature, wind, and flood factors as Z-scores against a 30-day Open-Meteo historical baseline, then weighting by crop-specific sensitivities. Logistics Risk Index (LRI) uses hourly precipitation intensity and wind disruption. Price Pressure Signal comes from weekly OLS regression of lagged SRI against 7-day-forward commodity price changes, with model R2 as confidence.
+AgriSignal computes a multi-factor Supply Risk Index (SRI) by normalizing drought, temperature, wind, and flood factors as Z-scores against a 30-day Open-Meteo historical baseline, then weighting by crop-specific sensitivities. Logistics Risk Index (LRI) uses hourly precipitation intensity and wind disruption. Price Pressure Signal comes from weekly OLS regression of lagged SRI against 7-day-forward commodity price changes.
+
+### Walk-Forward Validation
+
+**Why walk-forward validation replaced in-sample R²:**
+
+The original implementation reported in-sample R² as "confidence," which measures how well the model fits historical data but does not indicate predictive skill. With limited weekly observations per county-crop pair, in-sample R² can appear deceptively good while having no real forecasting value.
+
+**Current approach:**
+
+- **Expanding-window cross-validation**: Fit on weeks 1..N (minimum 8 weeks), predict week N+1, slide forward, repeat
+- **Out-of-sample metrics**: Directional hit rate (primary judge-legible metric), out-of-sample R², MAE
+- **Reliability threshold**: Models with fewer than 8 walk-forward folds are flagged as unreliable
+- **Pooling**: When a single county-crop pair lacks sufficient data, the system pools data across counties sharing the same crop and selects the better-performing model (per-pair vs pooled) empirically
+
+**Confidence displayed in UI:**
+
+- **Reliable models**: Shows directional accuracy (e.g., "75% accuracy") based on out-of-sample performance
+- **Unreliable models**: Shows "Low confidence: insufficient history (N samples)" warning
+- **Pooled models**: Indicates when regional pooling was used
+
+---
+
+## Multi-Region & Multi-Crop Architecture
+
+AgriSignal now supports expansion beyond Kenya through a database-backed regions system and pluggable price sources.
+
+### Regions Table
+
+The hardcoded `config/counties.py` has been replaced with a database-backed `regions` table:
+
+- **region_id**: Unique identifier (e.g., "KE_NAIROBI", "ET_SIDAMA")
+- **name**: Human-readable name
+- **country_code**: ISO country code (e.g., "KE", "ET", "CO")
+- **admin_level**: Administrative level (county, zone, department)
+- **parent_region_id**: For hierarchical regions
+- **lat, lon**: Coordinates for weather API
+- **climate_zone**: Köppen climate zone code (e.g., "Aw", "Cfb")
+
+**Backward compatibility**: The `/api/counties` endpoint remains functional and now queries the regions table for Kenyan regions, with fallback to hardcoded config.
+
+### Climate Zone-Based Crop Sensitivities
+
+Crop risk sensitivity weights are now keyed by (crop, climate_zone) instead of being hardcoded per crop:
+
+- **climate_zones**: Reference table of Köppen climate codes
+- **crop_climate_sensitivity**: Maps crops to climate zones with specific weights
+- **Benefits**: Same crop can have different risk profiles in different climates
+- **Fallback**: System falls back to hardcoded config if database unavailable
+
+**Example**: Coffee in highland climate (Cfb) may have different temperature sensitivity than in tropical savanna (Aw).
+
+### Pluggable Price Sources
+
+Price data is now fetched through a pluggable interface, enabling multiple data providers:
+
+**Extension point**: Implement `PriceSource` interface in `services/price_sources.py` for new providers.
+
+**Available sources**:
+- **KenyanPriceSource**: Uses existing Supabase `commodity_prices` table for Kenyan crops
+- **WorldBankPinkSheetSource**: Fetches global commodity prices from World Bank API
+
+**Source selection logic**:
+1. Kenyan regions (KE_*) → Kenyan price source
+2. Non-Kenyan regions → World Bank Pink Sheet (if crop available)
+3. Fallback to Kenyan source if World Bank doesn't support the crop
+
+### Pilot Expansions
+
+**Ethiopia Coffee (Sidama)**:
+- Region: ET_SIDAMA (Sidama Zone, Ethiopia)
+- Climate: Cfb (Highland)
+- Price source: World Bank Pink Sheet (PCOFFOTM)
+- Proves: (crop, zone) re-keying works for non-Kenyan regions
+
+**Colombia Coffee (Antioquia)**:
+- Region: CO_ANTIOQUIA (Antioquia Department, Colombia)
+- Climate: Cfb (Andean highland)
+- Price source: World Bank Pink Sheet
+- Proves: Multiple coffee regions with different climates
+
+**Maize (New Crop)**:
+- Added to config/crops.py with reasonable first-pass sensitivity profile
+- Climate-specific sensitivities in database
+- Price source: World Bank Pink Sheet (PMAIZMT)
+- Proves: Sector expansion path works
+
+### Migration Steps
+
+To enable the new architecture:
+
+1. **Run schema migration**:
+   ```sql
+   -- Run backend/schema.sql in Supabase SQL Editor
+   -- This creates regions, climate_zones, crop_climate_sensitivity tables
+   ```
+
+2. **Backfill existing Kenyan data**:
+   ```bash
+   cd backend
+   python -m scripts.migrate_to_regions
+   ```
+
+3. **Add pilot regions**:
+   ```bash
+   python -m scripts.add_pilot_regions
+   ```
+
+4. **Test new endpoints**:
+   ```bash
+   # List all regions
+   GET /api/regions
+   
+   # List Kenyan regions only
+   GET /api/regions?country_code=KE
+   
+   # Test Ethiopia coffee risk
+   GET /api/risk?county=Sidama&crop=Coffee
+   
+   # Test maize risk
+   GET /api/risk?county=Nairobi&crop=Maize
+   ```
+
+### Extension Points
+
+**Add new regions**:
+1. Insert into `regions` table with appropriate climate_zone
+2. Add crop sensitivities to `crop_climate_sensitivity` if needed
+3. System automatically uses climate-specific weights
+
+**Add new price source**:
+1. Implement `PriceSource` interface in `services/price_sources.py`
+2. Add to `PRICE_SOURCES` registry
+3. Update `get_default_price_source()` logic if needed
+
+**Add new crop**:
+1. Add to `config/crops.py` with base configuration
+2. Add climate-specific sensitivities to `crop_climate_sensitivity` table
+3. Configure price source mapping
+4. No code changes needed in risk model (uses database lookups)
 
 ---
 

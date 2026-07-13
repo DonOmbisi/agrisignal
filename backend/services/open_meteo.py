@@ -8,6 +8,49 @@ from config.settings import get_settings
 from services.cache import get_cache, set_cache
 
 
+async def fetch_open_meteo_current(lat: float, lon: float) -> dict[str, Any]:
+    """Fetch current conditions (humidity, UV, wind) from Open-Meteo Forecast API."""
+    cache_key = ("open_meteo_current", round(lat, 4), round(lon, 4), date.today().isoformat())
+    cached = get_cache(cache_key)
+    if cached is not None:
+        return cached
+
+    settings = get_settings()
+    params = {
+        "latitude": lat,
+        "longitude": lon,
+        "current": [
+            "relative_humidity_2m",
+            "uv_index",
+            "wind_speed_10m",
+        ],
+        "daily": [
+            "weather_code",
+            "wind_speed_10m_max",
+        ],
+        "timezone": "auto",
+    }
+
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        resp = await client.get("https://api.open-meteo.com/v1/forecast", params=params)
+        resp.raise_for_status()
+        data = resp.json()
+
+    current = data.get("current", {})
+    daily = data.get("daily", {})
+    result = {
+        "humidity": current.get("relative_humidity_2m"),
+        "uv_index": current.get("uv_index"),
+        "wind": current.get("wind_speed_10m"),
+        "daily": {
+            "weather_code": daily.get("weather_code", []),
+            "wind_speed_10m_max": daily.get("wind_speed_10m_max", []),
+            "time": daily.get("time", []),
+        }
+    }
+    return set_cache(cache_key, result, ttl_seconds=600)
+
+
 async def fetch_open_meteo_baseline(lat: float, lon: float, days: int = 30) -> dict[str, float]:
     """Fetch 30-day historical baseline from Open-Meteo Archive API."""
     cache_key = ("open_meteo_baseline", round(lat, 4), round(lon, 4), days, date.today().isoformat())

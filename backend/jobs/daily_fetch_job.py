@@ -17,6 +17,7 @@ async def run_daily_fetch() -> None:
     for county, coords in COUNTIES.items():
         lat, lon = coords["lat"], coords["lon"]
         try:
+            logger.info("Fetching weather for %s (lat=%s, lon=%s)", county, lat, lon)
             current = await get_current_weather(lat, lon)
             weather_raw = await fetch_weather(lat, lon, days=1, ai=False)
 
@@ -38,6 +39,9 @@ async def run_daily_fetch() -> None:
                 client.table("weather_snapshots").upsert(
                     snapshot, on_conflict="county,snapshot_date"
                 ).execute()
+                logger.info("Stored weather snapshot for %s on %s", county, date.today().isoformat())
+            else:
+                logger.error("Supabase client not available - cannot store weather snapshot for %s", county)
 
             crops = COUNTY_CROPS.get(county, [])
             if not crops:
@@ -46,12 +50,14 @@ async def run_daily_fetch() -> None:
 
             for crop in crops:
                 try:
+                    logger.info("Computing risk model for %s / %s", county, crop)
                     await run_risk_model(county, crop, lat, lon, store=True)
-                    logger.info("Computed risk for %s / %s", county, crop)
+                    logger.info("Successfully computed risk for %s / %s", county, crop)
                 except Exception as e:
-                    logger.error("Risk model failed for %s / %s: %s", county, crop, e)
+                    logger.error("ERROR: Risk model failed for %s / %s: %s", county, crop, e, exc_info=True)
 
         except Exception as e:
-            logger.error("Daily fetch failed for %s: %s", county, e)
+            logger.error("ERROR: Daily fetch failed for %s (lat=%s, lon=%s): %s", county, lat, lon, e, exc_info=True)
+            # Continue to next county instead of stopping the entire job
 
     logger.info("Daily weather fetch job complete")

@@ -1,6 +1,21 @@
 -- AgriSignal Database Schema
 -- Run in Supabase SQL Editor on first deploy
 
+CREATE TABLE IF NOT EXISTS regions (
+  id              SERIAL PRIMARY KEY,
+  region_id       TEXT UNIQUE NOT NULL,
+  name            TEXT NOT NULL,
+  country_code    TEXT NOT NULL,
+  admin_level     TEXT NOT NULL,
+  parent_region_id TEXT,
+  lat             FLOAT NOT NULL,
+  lon             FLOAT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_regions_country
+  ON regions (country_code);
+CREATE INDEX IF NOT EXISTS idx_regions_parent
+  ON regions (parent_region_id);
+
 CREATE TABLE IF NOT EXISTS weather_snapshots (
   id            BIGSERIAL,
   county        TEXT NOT NULL,
@@ -90,3 +105,40 @@ CREATE TABLE IF NOT EXISTS regression_coefficients (
   PRIMARY KEY (id),
   UNIQUE (crop)
 );
+
+CREATE TABLE IF NOT EXISTS regression_validation_metrics (
+  id                  BIGSERIAL,
+  county              TEXT NOT NULL,
+  crop                TEXT NOT NULL,
+  fitted_at           TIMESTAMPTZ DEFAULT NOW(),
+  out_of_sample_r2    FLOAT,
+  directional_hit_rate FLOAT,
+  mae                 FLOAT,
+  n_folds             INT,
+  is_reliable         BOOLEAN DEFAULT FALSE,
+  used_pooled_model   BOOLEAN DEFAULT FALSE,
+  PRIMARY KEY (id)
+);
+CREATE INDEX IF NOT EXISTS idx_regression_validation_county_crop
+  ON regression_validation_metrics (county, crop, fitted_at DESC);
+
+CREATE TABLE IF NOT EXISTS climate_zones (
+  zone_code    TEXT PRIMARY KEY,
+  name         TEXT NOT NULL,
+  description  TEXT
+);
+
+CREATE TABLE IF NOT EXISTS crop_climate_sensitivity (
+  id              SERIAL PRIMARY KEY,
+  crop            TEXT NOT NULL,
+  climate_zone    TEXT NOT NULL REFERENCES climate_zones(zone_code),
+  drought_weight  FLOAT NOT NULL,
+  temp_weight     FLOAT NOT NULL,
+  wind_weight     FLOAT NOT NULL,
+  flood_weight    FLOAT NOT NULL,
+  UNIQUE (crop, climate_zone)
+);
+CREATE INDEX IF NOT EXISTS idx_crop_climate_sensitivity_crop
+  ON crop_climate_sensitivity (crop);
+
+ALTER TABLE regions ADD COLUMN IF NOT EXISTS climate_zone TEXT REFERENCES climate_zones(zone_code);

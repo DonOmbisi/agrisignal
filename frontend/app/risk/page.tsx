@@ -81,7 +81,7 @@ export default function RiskPage() {
 
       {risk && (
         <div className="space-y-6">
-          <RiskGauges current={risk.current} />
+          <RiskGauges current={risk.current} priceDataSource={risk.price_data_source} />
           <RiskTrendChart forecast={risk.trend} history={history} />
           <AnalystNote note={risk.analyst_note} label="Crop-Specific Analyst Note" />
           <p className="text-xs leading-relaxed text-gray-500">
@@ -90,6 +90,9 @@ export default function RiskPage() {
             baseline, weighted per crop. Price Pressure Signal uses OLS regression of lagged SRI
             against 7-day-forward commodity price changes when sufficient history exists (confidence
             from R2). Data sources: WeatherAI forecast API, Open-Meteo Historical Archive.
+            Price data provenance: Coffee, Tea, and Maize use World Bank Pink Sheet data (real market data).
+            Avocado, Cut Flowers, French Beans, and Macadamia use synthetic demo data pending licensed price feeds.
+            Confidence/reliability scoring is automatically suppressed for synthetic-data crops regardless of statistical fit.
           </p>
         </div>
       )}
